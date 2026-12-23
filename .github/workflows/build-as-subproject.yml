@@ -53,7 +53,7 @@ jobs:
           cp docs/src/CMakeLists.txt.nested ~/project/CMakeLists.txt
           cp docs/src/hellox86.c docs/src/tutorial.c ~/project/
           # Copy SLEEF sources to project
-          cd .. && cp -r sleef ~/project/
+          cp -r . ~/project/sleef
 
       - name: Build nested project
         shell: bash -ex -o pipefail {0}
