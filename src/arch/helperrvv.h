@@ -194,9 +194,8 @@ typedef vfloat64m1x4_t tdi_t;
 #define SLEEF_RVV_SP_VLMUL_EXT_VI2_TO_FI(v) SLEEF_RVV_VEXT(e32m1, i32m1_i32m2, v)
 #define SLEEF_RVV_SP_LOAD_VF __riscv_vle32_v_f32m1
 #define SLEEF_RVV_SP_LOAD_2VI __riscv_vle32_v_i32m2
-#define SLEEF_RVV_SP_VFNCVT_X_F_VI __riscv_vfcvt_x_f_v_i32m1_rm
 #define SLEEF_RVV_SP_VFCVT_F_X_VF __riscv_vfcvt_f_x_v_f32m1
-#define SLEEF_RVV_SP_VFCVT_X_F_VF_RM __riscv_vfcvt_x_f_v_i32m1_rm
+#define SLEEF_RVV_SP_VFCVT_X_F_VF __riscv_vfcvt_x_f_v_i32m1
 #define SLEEF_RVV_DP_VCAST_VD_D __riscv_vfmv_v_f_f64m1
 #define SLEEF_RVV_DP_VCAST_VD_VI(x) __riscv_vfwcvt_f(x, VECTLENDP)
 #define SLEEF_RVV_DP_VCAST_VI_I __riscv_vmv_v_x_i32mf2
@@ -304,9 +303,8 @@ typedef vfloat64m2x4_t tdi_t;
 #define SLEEF_RVV_SP_VLMUL_EXT_VI2_TO_FI(v) SLEEF_RVV_VEXT(e32m2, i32m2_i32m4, v)
 #define SLEEF_RVV_SP_LOAD_VF __riscv_vle32_v_f32m2
 #define SLEEF_RVV_SP_LOAD_2VI __riscv_vle32_v_i32m4
-#define SLEEF_RVV_SP_VFNCVT_X_F_VI __riscv_vfcvt_x_f_v_i32m2_rm
 #define SLEEF_RVV_SP_VFCVT_F_X_VF __riscv_vfcvt_f_x_v_f32m2
-#define SLEEF_RVV_SP_VFCVT_X_F_VF_RM __riscv_vfcvt_x_f_v_i32m2_rm
+#define SLEEF_RVV_SP_VFCVT_X_F_VF __riscv_vfcvt_x_f_v_i32m2
 #define SLEEF_RVV_DP_VCAST_VD_D __riscv_vfmv_v_f_f64m2
 #define SLEEF_RVV_DP_VCAST_VD_VI(x) __riscv_vfwcvt_f(x, VECTLENDP)
 #define SLEEF_RVV_DP_VCAST_VI_I __riscv_vmv_v_x_i32m1
@@ -429,8 +427,12 @@ static INLINE vfloat vreinterpret_vf_vi2(vint2 vi) {
 static INLINE vfloat vcast_vf_f(float f) {
   return SLEEF_RVV_SP_VCAST_VF_F(f, VECTLENSP);
 }
+// Use the dynamic rounding mode (assuming the C default round-to-nearest-even
+// frm state), matching SLEEF's x86 port (_mm_cvtps_epi32 follows MXCSR).
+// Passing a static rounding mode to RVV vector conversion intrinsics forces
+// compilers to emit frrm/fsrmi/fsrm CSR accesses around every conversion.
 static INLINE vfloat vrint_vf_vf(vfloat vd) {
-  return SLEEF_RVV_SP_VFCVT_F_X_VF(SLEEF_RVV_SP_VFCVT_X_F_VF_RM(vd, __RISCV_FRM_RNE, VECTLENSP), VECTLENSP);
+  return SLEEF_RVV_SP_VFCVT_F_X_VF(SLEEF_RVV_SP_VFCVT_X_F_VF(vd, VECTLENSP), VECTLENSP);
 }
 static INLINE vfloat vcast_vf_vi2(vint2 vi) {
   return __riscv_vfcvt_f(vi, VECTLENSP);
@@ -439,7 +441,7 @@ static INLINE vint2 vcast_vi2_i(int i) {
   return SLEEF_RVV_SP_VCAST_VI2_I(i, VECTLENSP);
 }
 static INLINE vint2 vrint_vi2_vf(vfloat vf) {
-  return SLEEF_RVV_SP_VFNCVT_X_F_VI(vf, __RISCV_FRM_RNE, VECTLENSP);
+  return SLEEF_RVV_SP_VFCVT_X_F_VF(vf, VECTLENSP);
 }
 static INLINE vint2 vtruncate_vi2_vf(vfloat vf) {
   return __riscv_vfcvt_rtz_x(vf, VECTLENSP);
