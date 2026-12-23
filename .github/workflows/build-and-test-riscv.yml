@@ -1,0 +1,144 @@
+name: "RISC-V Build & Test"
+
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  COMMON_CMAKE_FLAGS: >
+    -DCMAKE_BUILD_TYPE=Release
+    -DSLEEF_SHOW_CONFIG=1
+    -DSLEEF_BUILD_DFT=OFF
+    -DSLEEF_ENFORCE_DFT=OFF
+    -DSLEEF_BUILD_QUAD=OFF
+    -DSLEEF_BUILD_INLINE_HEADERS=ON
+    -DSLEEF_ENFORCE_TESTER4=ON
+    -DSLEEF_ENABLE_TESTER=OFF
+    -DSLEEF_ENFORCE_RVVM1=ON
+    -DSLEEF_ENFORCE_RVVM2=ON
+
+jobs:
+  build-and-test-riscv:
+    runs-on: ubuntu-24.04-riscv
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-14
+            cc: gcc-14
+            cxx: g++-14
+          - name: clang-18
+            cc: clang-18
+            cxx: clang++-18
+
+    name: build-and-test-riscv64-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4.1.1
+        with:
+          persist-credentials: false
+
+      - name: Print host environment
+        run: |
+          uname -a
+          cat /proc/cpuinfo
+          ${{ matrix.cc }} --version
+          ${{ matrix.cxx }} --version
+          cmake --version
+          ninja --version
+
+      - name: Probe RVV 1.0 + Zba/Zbb/Zbs hardware support
+        id: rvv
+        shell: bash -ex -o pipefail {0}
+        run: |
+          cat <<'EOF' > /tmp/rvv_probe.c
+          #include <riscv_vector.h>
+          int main(void) {
+            volatile size_t vl = __riscv_vsetvl_e32m1(4);
+            unsigned long x = 1, y = 2, r = 0;
+            __asm__ volatile(
+              "sh1add %0, %1, %2\n\t"
+              "clz %0, %0\n\t"
+              "bseti %0, %0, 0"
+              : "=r"(r) : "r"(x), "r"(y));
+            return (vl == 0) || (r == 0);
+          }
+          EOF
+          ${{ matrix.cc }} -O2 -march=rv64gcv_zba_zbb_zbs /tmp/rvv_probe.c -o /tmp/rvv_probe
+          if /tmp/rvv_probe; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+            echo "Native RVV 1.0 + Zba/Zbb/Zbs hardware detected"
+          else
+            echo "native=false" >> "$GITHUB_OUTPUT"
+            echo "No native RVV 1.0 + Zba/Zbb/Zbs hardware; installing qemu-user-static"
+            sudo apt-get update -y -qq
+            sudo apt-get install -y -qq --no-install-recommends qemu-user-static
+          fi
+
+      - name: Build SLEEF (RVVM1 and RVVM2)
+        shell: bash -ex -o pipefail {0}
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          EMULATOR_FLAG=""
+          if [[ "${{ steps.rvv.outputs.native }}" != "true" ]]; then
+            EMULATOR_FLAG="-DEMULATOR=qemu-riscv64-static"
+          fi
+          cmake -S . -B _build-riscv-${{ matrix.name }} -GNinja \
+            -DCMAKE_INSTALL_PREFIX=$(pwd)/_install-riscv-${{ matrix.name }} \
+            ${COMMON_CMAKE_FLAGS} \
+            ${EMULATOR_FLAG}
+          cmake --build _build-riscv-${{ matrix.name }} -j$(nproc)
+          cmake --install _build-riscv-${{ matrix.name }}
+
+      - name: Test SLEEF (RVVM1 and RVVM2)
+        shell: bash -ex -o pipefail {0}
+        env:
+          CTEST_OUTPUT_ON_FAILURE: "TRUE"
+          OMP_WAIT_POLICY: passive
+        run: |
+          export LD_LIBRARY_PATH=$(pwd)/_install-riscv-${{ matrix.name }}/lib
+          verify_rvv_tests() {
+            python3 - "_build-riscv-${{ matrix.name }}/Testing/Temporary/LastTest.log" <<'PY'
+          import re, sys
+          log = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+          tests = [
+              "tester3rvvm1", "tester3rvvm2",
+              "tester4rvvm1", "tester4rvvm2",
+              "tester4irvvm1", "tester4irvvm2",
+          ]
+          for name in tests:
+              m = re.search(
+                  rf'^\d+/\d+ Testing: {re.escape(name)}\n(.*?)(?=^\d+/\d+ Testing: |\Z)',
+                  log, re.M | re.S,
+              )
+              assert m, f"Missing test section for {name} in {sys.argv[1]}"
+              block = m.group(1)
+              assert "Test Passed." in block, f"{name} did not pass"
+              om = re.search(r'Output:\n-+\n(.*?)<end of output>', block, re.S)
+              assert om, f"Missing Output block for {name}"
+              out = om.group(1).strip()
+              assert out != "0", f"{name} silently skipped via main_checkfeature.c (output was '0')"
+              if name.startswith("tester4"):
+                  assert "OK" in out, f"{name} output missing 'OK': {out!r}"
+          print("Verified all 6 RVV tests executed and passed without SIGILL skip.")
+          PY
+          }
+          if [[ "${{ steps.rvv.outputs.native }}" == "true" ]]; then
+            ctest --test-dir _build-riscv-${{ matrix.name }} --no-tests=error --output-on-failure -j$(nproc)
+            verify_rvv_tests
+          else
+            QEMU_CPU=rv64,v=true,vlen=128 \
+              ctest --test-dir _build-riscv-${{ matrix.name }} -R '^tester[34]i?rvvm[12]$' --no-tests=error --output-on-failure -j$(nproc)
+            verify_rvv_tests
+            QEMU_CPU=rv64,v=true,vlen=256 \
+              ctest --test-dir _build-riscv-${{ matrix.name }} -R '^tester[34]i?rvvm[12]$' --no-tests=error --output-on-failure -j$(nproc)
+            verify_rvv_tests
+          fi
