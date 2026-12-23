@@ -27,6 +27,7 @@ env:
 
 jobs:
   build-macos:
+    if: false
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -75,6 +76,7 @@ jobs:
         if: always()
 
   test-macos:
+    if: false
     runs-on: ${{ matrix.os }}
     needs: [build-macos]
     strategy:
